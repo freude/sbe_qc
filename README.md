@@ -45,7 +45,7 @@ uv sync --extra mpi
 Or with pip:
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 ```
 
