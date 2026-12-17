@@ -1,199 +1,208 @@
-# **Quantum Simulations of Semiconductor Spectroscopy**
+# Quantum Simulations of Semiconductor Spectroscopy
 
-This repository provides a framework for simulating spectroscopic experiments of semiconductor materials using digital quantum computers.
-The framework combines Qiskit quantum simulations with MPI-enabled parallel execution and efficient classical solvers, making it well suited for high-performance computing (HPC) environments.
+This repository simulates optical spectroscopy of a two-band semiconductor on a
+digital quantum computer and compares it with a classical solution of the
+semiconductor Bloch equations (SBE).
 
-## **Features**
+A weak Gaussian probe pulse drives interband polarization in a parabolic
+two-band model. The polarization and band populations are tracked in time, and
+the linear optical susceptibility is obtained as the ratio of the Fourier
+transforms of the polarization and the field. Quantum dynamics are simulated with
+Qiskit Aer (Trotterized time evolution, optional hardware noise, a dephasing
+channel). MPI can be used to spread independent k-points across processes, so the
+code is suited to HPC clusters.
 
-### **1. Classical Dynamics**
-### **2. Fully Quantum Dynamics**
-### **3. Quantum Dynamics with Decoupled Subsystems**
-### **4. Data Output & Visualization**
+## Solvers
 
-## **Dependencies**
+All solvers live in `run_engine.py` and read their parameters from `config.ini`.
 
-* Python 3.12+
-* Qiskit
-* All libraries listed in `requirements.txt`
+| Class | Description | Output label |
+|---|---|---|
+| `Dynamics_classical` | Classical SBE without Coulomb terms, integrated with 4th-order Runge–Kutta. Reference solution. | `class_` |
+| `Dynamics_quantum` | All k-points in one circuit with `2 * N_sites` qubits (Jordan–Wigner mapping). | `quant_` |
+| `Dynamics_quantum_decoupled` | Each k-point simulated as an independent 2-qubit circuit. k-points are distributed over MPI ranks and gathered with `Allreduce`. | `quant_dec_` |
 
+`run_engine1.py` is identical to `run_engine.py` except that the decoupled solver
+calls `run_with_prerun()`, which first builds all estimator inputs and pickles
+them to `pubs.pkl`, then executes them.
 
-## **Installation**
+## Installation
 
-Before running the application, ensure that all required Python packages are installed.
-
-1. Clone the repository:
+Requires Python 3.12+ (tested with Python 3.14, Qiskit 2.6, Qiskit Aer 0.18).
 
 ```bash
 git clone https://github.com/freude/sbe_qc.git
 cd sbe_qc
-````
+```
 
-2. Create and activate a virtual environment (recommended):
+With [uv](https://docs.astral.sh/uv/), install the locked dependencies (drop
+`--extra mpi` to skip MPI support):
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate        # Linux / macOS
-venv\Scripts\activate           # Windows
-````
+uv sync --extra mpi
+```
 
-3. Install the dependencies:
+Or with pip:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
 
 ```bash
 pip install -r requirements.txt
 ```
 
-4. Optional: MPI Support to use parallel execution
+`mpi4py` is listed in `requirements.txt` and needs an MPI library to build. On
+Debian/Ubuntu:
 
 ```bash
-sudo apt install openmpi-bin openmpi-common libopenmpi-dev
-pip install mpi4py
+sudo apt install openmpi-bin libopenmpi-dev
 ```
 
-## **Running the Application**
+Without `mpi4py` the code still runs, on a single process.
 
-To start the demo:
+## Running
+
+Run the decoupled quantum solver with a given configuration file (defaults to
+`config.ini`):
+
+```bash
+python sbe_runner.py config.ini
+```
+
+Run it in parallel over k-points, e.g. on 4 MPI ranks:
+
+```bash
+mpirun -n 4 python sbe_runner.py config_cpu_mpi.ini
+```
+
+Run the quantum decoupled solver followed by the classical reference (reads
+`config.ini` from the current directory):
 
 ```bash
 python run_engine.py
 ```
 
-This launches the main application.
+Other solvers can be selected by editing the bottom of `sbe_runner.py`, or from
+Python:
 
-## **Settings, configuration file: `config.ini`**
+```python
+import run_engine
+dyn = run_engine.Dynamics_classical()
+dyn.run()
+dyn.visualise()
+```
 
-This file defines all runtime parameters for the simulation, including system size, band-structure properties, dynamical evolution, external pulse characteristics, backend execution options, and noise modeling. The configuration is organized into logical sections to simplify experimentation and reproducibility.
+## Output
 
----
+When `[system] temp = True`, each run writes NumPy arrays to `tmp_dir`, named
+`<quantity>_<label><timestamp>_<random>.npy`. Previous files with the same
+quantity and label are deleted first.
+
+| Quantity | Shape | Meaning |
+|---|---|---|
+| `time` | `(num_steps,)` | Time grid; sample `j` is the state at `time[j]`, starting from the initial state at `t = 0`. |
+| `field` | `(num_steps,)` | Probe field on the time grid. |
+| `pop_data_cond` | `(N_sites, num_steps)` | Conduction-band occupation per k-point. |
+| `pop_data_val` | `(N_sites, num_steps)` | Valence-band occupation per k-point. |
+| `pol_data1`, `pol_data2` | `(N_sites, num_steps)` | Real and imaginary parts of the microscopic polarization per k-point. |
+
+Rows are ordered by k, `k = linspace(0, k_max, N_sites)`. The classical and quantum
+solvers use the same labels, ordering and sign conventions, so their outputs can be
+compared directly.
+
+`make_plots.py` loads the newest classical and quantum result files from
+`directory` (set at the top of the script) and plots polarizations, populations
+and absorption spectra side by side.
+
+## Units and conventions
+
+- Energies are in eV and ħ = 1, so time is measured in ħ/eV (≈ 0.658 fs) and
+  frequencies in eV.
+- Bands are parabolic: `E_c(k) = band_gap + k²/m_e`, `E_v(k) = -k²/m_h`.
+- In the quantum solvers, qubits `0..N-1` hold the valence band (in reverse k
+  order) and qubits `N..2N-1` hold the conduction band. The initial state has the
+  valence band filled and the conduction band empty (`init_vb = 1`, `init_cb = 0`).
+- Dephasing: the classical solver damps the polarization at rate
+  `2 * dephasing_energy`. The quantum solvers insert a `delay` on every qubit after
+  each Trotter step and attach a phase-flip channel to it, which gives the same
+  overall decay rate.
+- Each Trotter step evaluates the field at the midpoint of the step.
+
+## Configuration file: `config.ini`
+
+`config_cpu_mpi.ini` is an example configuration for a noisy MPI run on CPUs.
 
 ### `[system]`
-General system-level parameters.
 
-- **`N_sites`**  
-  Number of lattice sites (or discretization points) used to represent the system.
-
-- **`k_max`**  
-  Maximum wave vector value defining the extent of reciprocal-space sampling.
-
-- **`temp`**  
-  Enables the use of a temporary working directory during execution (`True` or `False`).
-
-- **`tmp_dir`**  
-  Path to the temporary directory used for intermediate files and data.
-
----
+| Key | Description |
+|---|---|
+| `N_sites` | Number of k-points. |
+| `k_max` | Largest wave vector; k-points are evenly spaced in `[0, k_max]`. |
+| `temp` | Save results to `tmp_dir` (`True`/`False`). |
+| `tmp_dir` | Output directory; created if missing. |
 
 ### `[band_structure]`
-Parameters defining the electronic band structure of the material.
 
-- **`band_gap`**  
-  Energy gap between the valence and conduction bands.
-
-- **`m_e`**  
-  Effective mass of electrons in the conduction band.
-
-- **`m_h`**  
-  Effective mass of holes in the valence band.
-
----
+| Key | Description |
+|---|---|
+| `band_gap` | Band gap at k = 0, in eV. |
+| `m_e`, `m_h` | Electron and hole effective masses. |
 
 ### `[dynamics]`
-Time-evolution and initial-state parameters.
 
-- **`num_steps`**  
-  Number of discrete time steps used in the dynamical simulation.
-
-- **`evolution_time`**  
-  Total duration of the time evolution.
-
-- **`dephasing_energy`**  
-  Energy scale associated with dephasing processes.
-
-- **`init_cb`**  
-  Initial population of the conduction band.
-
-- **`init_vb`**  
-  Initial population of the valence band.
-
----
+| Key | Description |
+|---|---|
+| `num_steps` | Number of time samples (Trotter steps + 1). |
+| `evolution_time` | Total simulated time. |
+| `dephasing_energy` | Dephasing rate (default `0.025`). |
+| `init_cb`, `init_vb` | Optional initial band occupations, `0` or `1` (defaults `0` and `1`). |
 
 ### `[pulse]`
-External driving pulse parameters.
 
-- **`t0`**  
-  Center time of the pulse.
+Gaussian probe `amp * exp(-(t - t0)² / (2 sigma²))`.
 
-- **`sigma`**  
-  Temporal width of the pulse.
-
-- **`amp`**  
-  Pulse amplitude.
-
----
+| Key | Description |
+|---|---|
+| `t0` | Pulse centre. |
+| `sigma` | Pulse width. |
+| `amp` | Pulse amplitude; keep it small to stay in the linear regime. |
 
 ### `[run_options]`
-Execution and performance-related settings.
 
-- **`shots`**  
-  Number of measurement shots used for sampling-based simulations.
+Passed to the Aer `EstimatorV2` as run options.
 
-- **`blocking_enable`**  
-  Enables qubit blocking to reduce circuit width.
-
-- **`blocking_qubits`**  
-  Number of qubits per block when blocking is enabled.
-
-- **`cuStateVec_enable`**  
-  Enables NVIDIA cuStateVec acceleration when available.
-
-- **`optimization_level`**  
-  Circuit optimization level applied by the compiler/backend.
-
----
+| Key | Description |
+|---|---|
+| `shots` | Number of shots. |
+| `blocking_enable`, `blocking_qubits` | Aer qubit blocking, to reduce memory for wide circuits. |
+| `cuStateVec_enable` | Use NVIDIA cuStateVec (GPU only). |
+| `optimization_level` | Optimization level. |
 
 ### `[backend_options]`
-Quantum backend configuration.
 
-- **`method`**  
-  Simulation method used by the backend.  
-  Available options:
-  - `statevector`
-  - `matrix_product_state`
-
-- **`device`**  
-  Execution device.  
-  Available options:
-  - `CPU`
-  - `GPU`
-
-- **`batched_shots_gpu`**  
-  Enables batched execution of shots on GPU backends.
-
----
+| Key | Description |
+|---|---|
+| `method` | `statevector` or `matrix_product_state`. |
+| `device` | `CPU` or `GPU`. |
+| `batched_shots_gpu` | Batch shots on the GPU (`True`/`False`). |
 
 ### `[noise_model]`
-Noise modeling configuration.
 
-- **`noise`**  
-  Enables or disables noise in the simulation.
+| Key | Description |
+|---|---|
+| `noise` | Enable gate noise in addition to dephasing (`True`/`False`). |
+| `model` | `frombackend` (noise model of the IBM fake backend `FakeKyoto`), `bitflip` (bit flip with p = 0.003 on single-qubit gates) or `depol` (depolarizing, p = 0.05). |
 
-- **`model`**  
-  Noise model selection.  
-  Available options:
-  - `bitflip`
-  - `frombackend` (uses the backend’s native noise model)
+The dephasing channel is always applied, whatever `noise` is set to.
 
----
+## Known issues
 
-### Notes
+- With Qiskit 2.6 on Python 3.14 the transpiler occasionally fails with
+  `pyo3_runtime.PanicException: RefCell already borrowed`. This happens
+  intermittently and is not caused by the input; re-running usually succeeds.
 
-- All parameters are read at runtime and can be modified to explore different physical regimes or backend configurations.
-- For reproducibility, keep a copy of the exact `config.ini` file used for each simulation run.
-- Backend- and noise-related options may depend on the availability of specific simulators or hardware.
+## License
 
-
-
-## **License**
-
-This project is licensed under the MIT License.
-See the LICENSE file for details.
-
+MIT License.

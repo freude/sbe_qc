@@ -126,10 +126,6 @@ class Dynamics(System):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
 
-        # ----------- set up energy bands/levels -----------
-
-        self.with_temp = kwargs.get('with_temp', True)
-
         # ------------------ set up time -------------------
 
         self.num_steps = kwargs.get('num_steps', config.getint("dynamics", 'num_steps'))
@@ -283,9 +279,10 @@ class Dynamics_quantum(Dynamics):
 
         # --------------- add semi-classical EM interaction -----------
 
+        # sign convention matches Dynamics_classical._rhs
         for j in range(self.N_sites):
-            hamiltonian_ferm += FermionicOp({"+_{} -_{}".format(j, 2 * self.N_sites - j - 1): -self.field(self.t),
-                                             "+_{} -_{}".format(2 * self.N_sites - j - 1, j): -self.field(self.t)},
+            hamiltonian_ferm += FermionicOp({"+_{} -_{}".format(j, 2 * self.N_sites - j - 1): self.field(self.t),
+                                             "+_{} -_{}".format(2 * self.N_sites - j - 1, j): self.field(self.t)},
                                             num_spin_orbitals=self.num_spin_orbitals)
 
         # --------------- add semi-classical EM interaction -----------
@@ -327,19 +324,19 @@ class Dynamics_quantum(Dynamics):
         pols1 = []
         pols2 = []
 
-        for j in range(self.N_sites):
-            # polarization1 = FermionicOp({"+_{} -_{}".format(j, 2 * N_sites - j - 1): 1,
-            #                              "+_{} -_{}".format(2 * N_sites - j - 1, j): 1},
-            #                             num_spin_orbitals=num_spin_orbitals)
+        # orbitals 0..N-1 hold the flipped valence band, N..2N-1 the conduction band,
+        # so k[m] corresponds to valence orbital N-1-m and conduction orbital N+m
+        for m in range(self.N_sites):
+            v, c = self.N_sites - m - 1, self.N_sites + m
 
-            polarization1 = FermionicOp({"+_{} -_{}".format(j, 2 * self.N_sites - j - 1): 1,
-                                         "+_{} -_{}".format(2 * self.N_sites - j - 1, j): 1},
+            polarization1 = FermionicOp({"+_{} -_{}".format(v, c): 1,
+                                         "+_{} -_{}".format(c, v): 1},
                                         num_spin_orbitals=self.num_spin_orbitals)
 
             pols1.append(self.mapper.map(polarization1, register_length=self.num_spin_orbitals))
 
-            polarization1 = FermionicOp({"+_{} -_{}".format(j, 2 * self.N_sites - j - 1): 1j,
-                                         "+_{} -_{}".format(2 * self.N_sites - j - 1, j): -1j},
+            polarization1 = FermionicOp({"+_{} -_{}".format(v, c): 1j,
+                                         "+_{} -_{}".format(c, v): -1j},
                                         num_spin_orbitals=self.num_spin_orbitals)
 
             pols2.append(self.mapper.map(polarization1, register_length=self.num_spin_orbitals))
@@ -350,7 +347,10 @@ class Dynamics_quantum(Dynamics):
 
         pops = []
 
-        for j in range(2 * self.N_sites):
+        orbitals = [self.N_sites + m for m in range(self.N_sites)] + \
+                   [self.N_sites - m - 1 for m in range(self.N_sites)]
+
+        for j in orbitals:
             pop1 = FermionicOp({"+_{} -_{}".format(j, j): 1},
                                num_spin_orbitals=self.num_spin_orbitals)
             pops.append(self.mapper.map(pop1, register_length=self.num_spin_orbitals))
@@ -360,20 +360,19 @@ class Dynamics_quantum(Dynamics):
     def _generate_steps(self, hamiltonian_converted):
 
         initial_circuit = QuantumCircuit(self.num_spin_orbitals)
-        initial_circuit.prepare_state(self.N_sites * str(int(self.init_vb)) + self.N_sites * str(int(self.init_cb)) )
+        # little-endian label: the rightmost N characters set qubits 0..N-1 (valence band)
+        initial_circuit.prepare_state(self.N_sites * str(int(self.init_cb)) + self.N_sites * str(int(self.init_vb)))
         # Initiate the circuit
         evolved_state = QuantumCircuit(initial_circuit.num_qubits)
         # Start from the initial spin configuration
         evolved_state.append(initial_circuit, evolved_state.qubits)
-        evolved_state_list = [evolved_state]
+        evolved_state_list = [evolved_state.copy()]
 
-        time = 0
-
-        # Start time evolution
-        for j in range(self.num_steps):
+        # Start time evolution; evolved_state_list[j] is the state at self.time[j]
+        for j in range(self.num_steps - 1):
             print(j)
-            time += self.dt
-            # Expand the circuit to describe delta-t
+            # Expand the circuit to describe delta-t, field taken at the midpoint of the step
+            time = self.time[j] + 0.5 * self.dt
             single_step_evolution_gates_lt = PauliEvolutionGate(hamiltonian_converted.assign_parameters({self.t: time}),
                                                                 time=self.dt,
                                                                 synthesis=self.product_formula)
@@ -435,7 +434,7 @@ class Dynamics_quantum(Dynamics):
                                              backend_options={"noise_model": noise_model,
                                                               "method": config["backend_options"]['method'],
                                                               "device": config["backend_options"]['device'],
-                                                              "batched_shots_gpu": config["backend_options"]["batched_shots_gpu"]
+                                                              "batched_shots_gpu": config.getboolean("backend_options", "batched_shots_gpu")
                                                               }
                                              )
                                 )
@@ -452,7 +451,7 @@ class Dynamics_quantum(Dynamics):
             cuStateVec_enable: {config.getboolean("run_options", "cuStateVec_enable")}
             method: {config["backend_options"]['method']}
             device: {config["backend_options"]['device']}
-            batched_shots_gpu: {config["backend_options"]["batched_shots_gpu"]}
+            batched_shots_gpu: {config.getboolean("backend_options", "batched_shots_gpu")}
             """
             )
 
@@ -466,17 +465,15 @@ class Dynamics_quantum(Dynamics):
         pols1, pols2 = self._polarization()
         pops = self._population()
 
-        time = 0
         pubs = []
 
         for j in range(self.num_steps):
             print(j)
-            time += self.dt
 
-            obs = [hamiltonian_converted.assign_parameters({self.t: time}), *pops, *pols1, *pols2]
+            obs = [hamiltonian_converted.assign_parameters({self.t: self.time[j]}), *pops, *pols1, *pols2]
 
             pass_manager = generate_preset_pass_manager(3, AerSimulator())
-            isa_circuit = pass_manager.run(evolved_state_list[j + 1])
+            isa_circuit = pass_manager.run(evolved_state_list[j])
 
             pubs.append([[isa_circuit, obs[jj]] for jj in range(len(obs))])
 
@@ -531,17 +528,14 @@ class Dynamics_quantum(Dynamics):
         pol_data1 = np.empty((len(pols1), self.num_steps))
         pol_data2 = np.empty((len(pols2), self.num_steps))
 
-        time = 0
-
         #for j in range(self.num_steps):
         for j in range(self.num_steps-1, -1, -1):
             print(j)
-            time += self.dt
 
-            obs = [hamiltonian_converted.assign_parameters({self.t: time}), *pops, *pols1, *pols2]
+            obs = [hamiltonian_converted.assign_parameters({self.t: self.time[j]}), *pops, *pols1, *pols2]
 
             pass_manager = generate_preset_pass_manager(3, AerSimulator())
-            isa_circuit = pass_manager.run(evolved_state_list[j + 1])
+            isa_circuit = pass_manager.run(evolved_state_list[j])
 
             pubs = [[isa_circuit, obs[jj]] for jj in range(len(obs))]
             job = estimator.run(pubs=pubs)
@@ -606,10 +600,10 @@ class Dynamics_quantum_decoupled(Dynamics):
 
         # collect the partial results and add to the total sum
         if mpi_available:
-            comm.allreduce(pop_data_cond, pop_data_cond)
-            comm.allreduce(pop_data_val, pop_data_val)
-            comm.allreduce(pol_data1, pol_data1)
-            comm.allreduce(pol_data2, pol_data2)
+            comm.Allreduce(MPI.IN_PLACE, pop_data_cond, op=MPI.SUM)
+            comm.Allreduce(MPI.IN_PLACE, pop_data_val, op=MPI.SUM)
+            comm.Allreduce(MPI.IN_PLACE, pol_data1, op=MPI.SUM)
+            comm.Allreduce(MPI.IN_PLACE, pol_data2, op=MPI.SUM)
 
         if rank == 0:
             self.backup(self.time, self.field, pop_data_cond, pop_data_val, pol_data1, pol_data2)
@@ -672,13 +666,14 @@ class Dynamics_classical(Dynamics):
 
         for j in range(self.num_steps):
             print(j)
-            time, y = self._rk4(time, y, self.dt)
             data = np.reshape(y, (self.N_sites, -1))
 
-            pop_data_cond[:, j] = data[:, 2]
-            pop_data_val[:, j] = data[:, 1]
+            pop_data_cond[:, j] = np.real(data[:, 1])
+            pop_data_val[:, j] = np.real(data[:, 2])
             pol_data1[:, j] = np.real(data[:, 0])
             pol_data2[:, j] = np.imag(data[:, 0])
+
+            time, y = self._rk4(time, y, self.dt)
 
         if rank == 0:
             self.backup(self.time, self.field, pop_data_cond, pop_data_val, pol_data1, pol_data2)

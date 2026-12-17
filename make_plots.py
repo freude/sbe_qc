@@ -4,26 +4,35 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 
-label_q = "quant_"
+label_q = "quant_dec_"
 label_c = "class_"
-directory = './tmp/'
-directory = '.'
+directory = os.path.expanduser('~/nci_sbe/')
+# directory = './tmp/'
+# directory = '.'
 
 
-pol_data1_q = np.load(glob.glob(os.path.join(directory, "pol_data1_" + label_q + "*.npy"))[0])
-pol_data2_q = np.load(glob.glob(os.path.join(directory, "pol_data2_" + label_q + "*.npy"))[0])
-pop_data_cond_q = np.load(glob.glob(os.path.join(directory, "pop_data_cond_" + label_q + "*.npy"))[0])
-pop_data_val_q = np.load(glob.glob(os.path.join(directory, "pop_data_val_" + label_q + "*.npy"))[0])
+def load_latest(name, label):
+    # the timestamp digit after the label keeps "quant_" from matching "quant_dec_" files
+    files = glob.glob(os.path.join(directory, name + label + "[0-9]*.npy"))
+    if not files:
+        raise FileNotFoundError(os.path.join(directory, name + label + "*.npy"))
+    return np.load(max(files, key=os.path.getmtime))
 
-pol_data1_c = np.load(glob.glob(os.path.join(directory, "pol_data1_" + label_c + "*.npy"))[0])
-pol_data2_c = np.load(glob.glob(os.path.join(directory, "pol_data2_" + label_c + "*.npy"))[0])
-pop_data_cond_c = np.load(glob.glob(os.path.join(directory, "pop_data_cond_" + label_c + "*.npy"))[0])
-pop_data_val_c = np.load(glob.glob(os.path.join(directory, "pop_data_val_" + label_c + "*.npy"))[0])
 
-time_c = np.load(glob.glob(os.path.join(directory, "time_" + label_c + "*.npy"))[0])
-field_c = np.load(glob.glob(os.path.join(directory, "field_" + label_c + "*.npy"))[0])
-time_q = np.load(glob.glob(os.path.join(directory, "time_" + label_q + "*.npy"))[0])
-field_q = np.load(glob.glob(os.path.join(directory, "field_" + label_q + "*.npy"))[0])
+pol_data1_q = load_latest("pol_data1_", label_q)
+pol_data2_q = load_latest("pol_data2_", label_q)
+pop_data_cond_q = load_latest("pop_data_cond_", label_q)
+pop_data_val_q = load_latest("pop_data_val_", label_q)
+
+pol_data1_c = load_latest("pol_data1_", label_c)
+pol_data2_c = load_latest("pol_data2_", label_c)
+pop_data_cond_c = load_latest("pop_data_cond_", label_c)
+pop_data_val_c = load_latest("pop_data_val_", label_c)
+
+time_c = load_latest("time_", label_c)
+field_c = load_latest("field_", label_c)
+time_q = load_latest("time_", label_q)
+field_q = load_latest("field_", label_q)
 
 
 pad = np.zeros(len(time_q) + 10000)
@@ -75,12 +84,12 @@ else:
 
     fig, ax = plt.subplots(nrows=1, ncols=2)
     ax[0].contourf(pop_data_cond_c, 50)
-    ax[1].contourf(pop_data_val_q, 50)
+    ax[1].contourf(pop_data_cond_q, 50)
     plt.show()
 
     fig, ax = plt.subplots(nrows=1, ncols=2)
     ax[0].contourf(pop_data_val_c, 50)
-    ax[1].contourf(pop_data_cond_q, 50)
+    ax[1].contourf(pop_data_val_q, 50)
     plt.show()
 
     pp_c = np.sum(pol_data1_c, axis=0) + 1j * np.sum(pol_data2_c, axis=0)
@@ -97,11 +106,11 @@ else:
     plt.show()
 
     plt.plot(pop_data_cond_c.T)
-    plt.plot(pop_data_val_q.T)
+    plt.plot(pop_data_cond_q.T)
     plt.show()
 
     plt.plot(pop_data_val_c.T)
-    plt.plot(pop_data_cond_q.T)
+    plt.plot(pop_data_val_q.T)
     plt.show()
 
 pad = np.zeros(len(pp_c) + 10000, dtype=complex)
